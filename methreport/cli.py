@@ -17,7 +17,7 @@ app = typer.Typer(
     name="methreport",
     help=(
         "Methylation analysis of imprinting-disorder DMRs from ONT data.\n\n"
-        "modkit BEDMethyl input (recommended; how the R2 pipeline runs it):\n\n"
+        "modkit BEDMethyl input (recommended):\n\n"
         "  methreport run --bed sample.combined.bed --bed-hp1 sample.hp1.bed "
         "--bed-hp2 sample.hp2.bed --ref hg38 --controls controls_hg38.tsv "
         "--require-controls\n\n"

@@ -54,7 +54,7 @@ def test_yields_mean_sd_and_n_per_position(tmp_path):
 
 
 def test_accession_shaped_sample_id_is_refused(tmp_path):
-    path = _tsv(tmp_path, "26R279664X", [50])
+    path = _tsv(tmp_path, "00X0000000", [50])
     with pytest.raises(ValueError, match="accession"):
         build_controls([path], "hg38")
 
