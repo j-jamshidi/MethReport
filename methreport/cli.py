@@ -16,14 +16,15 @@ from rich.table import Table
 app = typer.Typer(
     name="methreport",
     help=(
-        "Clinical-grade DNA methylation imprinting disorder reporter.\n\n"
-        "Single sample:\n\n"
-        "  methreport run --bam sample.bam --ref hg38\n\n"
+        "Methylation analysis of imprinting-disorder DMRs from ONT data.\n\n"
+        "modkit BEDMethyl input (recommended; how the R2 pipeline runs it):\n\n"
+        "  methreport run --bed sample.combined.bed --bed-hp1 sample.hp1.bed "
+        "--bed-hp2 sample.hp2.bed --ref hg38 --controls controls_hg38.tsv "
+        "--require-controls\n\n"
+        "modbam input:\n\n"
+        "  methreport run --bam sample.bam --ref hg38 --controls controls_hg38.tsv\n\n"
         "Batch (one BAM per line in a text file):\n\n"
-        "  methreport run --list samples.txt --ref hg38\n\n"
-        "Pre-computed BEDMethyl input:\n\n"
-        "  methreport run --bed sample.unphased.bed --bed-hp1 sample.hp1.bed "
-        "--bed-hp2 sample.hp2.bed --ref t2t"
+        "  methreport run --list samples.txt --ref hg38 --controls controls_hg38.tsv"
     ),
     add_completion=False,
     pretty_exceptions_enable=False,
@@ -72,8 +73,12 @@ def _run_single_bam(
     call_threshold: float,
     no_bed_tracks: bool,
     no_tsv: bool,
+    no_html: bool = False,
 ) -> tuple:
-    """Run analysis on one BAM, write outputs to out_dir, return (analysis, report_path)."""
+    """Run analysis on one BAM, write outputs to out_dir, return (analysis, report_path).
+
+    report_path is None when no_html is set.
+    """
     from methreport.analysis import run_analysis
     from methreport.reader import validate_bam
 
@@ -104,6 +109,9 @@ def _run_single_bam(
     if not no_bed_tracks:
         from methreport.export import write_bed_track
         write_bed_track(analysis, out_dir)
+
+    if no_html:
+        return analysis, None
 
     from methreport.report import generate_report
     run_meta = {
@@ -146,17 +154,32 @@ def run(
         help="MM/ML probability threshold for methylation calls (modbam only).",
     ),
     # Shared options
-    ref: str = typer.Option("t2t", "--ref", "-r", help="Reference genome: 't2t' or 'hg38'"),
+    ref: str = typer.Option(
+        "hg38", "--ref", "-r",
+        help="Reference genome the input is aligned to: 'hg38' or 't2t'.",
+    ),
     out: Path = typer.Option(Path("methreport_output"), "--out", "-o", help="Output directory"),
     sample_id: Optional[str] = typer.Option(
         None, "--sample", "-s",
         help="Sample ID (single-sample mode only; ignored with --list).",
     ),
-    controls: Optional[Path] = typer.Option(None, "--controls", "-c", help="User-supplied controls TSV/XLSX"),
-    replace_controls: bool = typer.Option(False, "--replace-controls", help="Discard any controls found in methreport/data/ and use only --controls"),
+    controls: Optional[Path] = typer.Option(
+        None, "--controls", "-c",
+        help="Control cohort TSV/XLSX (long or aggregated schema). No controls ship "
+             "with the package; this file is the only source.",
+    ),
+    replace_controls: bool = typer.Option(
+        False, "--replace-controls", hidden=True,
+        help="No effect; kept so that existing command lines still parse.",
+    ),
     min_cov: int = typer.Option(5, "--min-cov", help="Minimum CpG coverage to include a site"),
     no_bed_tracks: bool = typer.Option(False, "--no-bed-tracks", help="Skip BED track output"),
     no_tsv: bool = typer.Option(False, "--no-tsv", help="Skip TSV export"),
+    no_html: bool = typer.Option(
+        False, "--no-html",
+        help="Skip the interactive HTML page (it loads Plotly and webfonts from a "
+             "CDN, so it does not render offline).",
+    ),
     require_controls: bool = typer.Option(
         False, "--require-controls",
         help="Fail if no control data is available, rather than falling back to "
@@ -265,6 +288,7 @@ def run(
                         call_threshold=call_threshold,
                         no_bed_tracks=no_bed_tracks,
                         no_tsv=no_tsv,
+                        no_html=no_html,
                     )
                     prog.remove_task(t)
 
@@ -274,7 +298,8 @@ def run(
                     console.print(f"[red]  ⚠ {len(flagged)} flagged:[/red] {flag_str}")
                 else:
                     console.print("[green]  ✓ All regions normal[/green]")
-                console.print(f"  Report → [cyan]{report_path}[/cyan]")
+                if report_path is not None:
+                    console.print(f"  Report → [cyan]{report_path}[/cyan]")
                 all_analyses.append(analysis)
 
             except Exception as exc:
@@ -339,11 +364,13 @@ def run(
                 call_threshold=call_threshold,
                 no_bed_tracks=no_bed_tracks,
                 no_tsv=no_tsv,
+                no_html=no_html,
             )
             prog.remove_task(t)
 
         _print_summary(analysis)
-        console.print(f"\n[bold green]Done![/bold green]  Report → [cyan]{report_path}[/cyan]")
+        done = f"Report → [cyan]{report_path}[/cyan]" if report_path else f"Outputs → [cyan]{out}[/cyan]"
+        console.print(f"\n[bold green]Done![/bold green]  {done}")
 
         if analysis.flagged_regions:
             console.print(f"\n[bold red]⚠ {len(analysis.flagged_regions)} region(s) flagged:[/bold red]")
@@ -408,15 +435,18 @@ def run(
             from methreport.export import write_bed_track
             write_bed_track(analysis, out)
 
-        from methreport.report import generate_report
-        run_meta = {
-            "Input": str(bed),
-            "Input mode": "BEDMethyl (modkit)",
-            "Min. coverage": str(min_cov),
-            "Controls": str(controls) if controls else "None supplied",
-        }
-        report_path = generate_report(analysis, out, run_metadata=run_meta)
-        console.print(f"\n[bold green]Done![/bold green]  Report → [cyan]{report_path}[/cyan]")
+        if no_html:
+            console.print(f"\n[bold green]Done![/bold green]  Outputs → [cyan]{out}[/cyan]")
+        else:
+            from methreport.report import generate_report
+            run_meta = {
+                "Input": str(bed),
+                "Input mode": "BEDMethyl (modkit)",
+                "Min. coverage": str(min_cov),
+                "Controls": str(controls) if controls else "None supplied",
+            }
+            report_path = generate_report(analysis, out, run_metadata=run_meta)
+            console.print(f"\n[bold green]Done![/bold green]  Report → [cyan]{report_path}[/cyan]")
 
         if analysis.flagged_regions:
             console.print(f"\n[bold red]⚠ {len(analysis.flagged_regions)} region(s) flagged:[/bold red]")
@@ -463,7 +493,10 @@ def validate(
 
 @app.command("list-regions")
 def list_regions(
-    ref: str = typer.Option("t2t", "--ref", "-r", help="Reference genome: 't2t' or 'hg38'"),
+    ref: str = typer.Option(
+        "hg38", "--ref", "-r",
+        help="Reference genome: 'hg38' or 't2t'.",
+    ),
 ) -> None:
     """List all DMR regions for the given reference genome."""
     _setup_logging(False)

@@ -1,32 +1,81 @@
 # MethReport
 
-**Clinical-grade DNA methylation imprinting disorder reporter**
+**Methylation analysis of imprinting-disorder DMRs from Oxford Nanopore data**
 
-MethReport analyses Oxford Nanopore modbam files and produces an interactive HTML report showing methylation levels across 15 differentially methylated regions (DMRs) associated with known imprinting disorders.
+MethReport measures CpG methylation at 15 differentially methylated regions (DMRs)
+associated with imprinting disorders, and judges each region by two independent lines of
+evidence: a z-score against a per-position control cohort, and the allelic asymmetry
+between the two haplotypes. It writes a per-region summary table, a per-CpG table and
+IGV tracks.
 
----
+It is the analysis step of the optional imprinting module of the
+[R2 ONT pipeline](https://github.com/j-jamshidi/R2_ONT_pipeline) (`--imprinting`). This
+README describes the tool as R2 runs it; R2's own documentation
+(`docs/pipeline_description.md`, section 5.12) is the reference for the module.
 
-## Features
-
-- Reads **modbam files directly** (BAM with MM/ML tags — no pre-conversion needed)
-- Supports **haplotype-phased** analysis (HP1 / HP2 tags)
-- Covers **15 imprinting DMRs** across TNDM, SRS, BWS, Kagami-Ogata, Temple, Prader-Willi, Angelman, PHP, and MLID
-- Two reference genomes: **T2T-CHM13v2.0** and **hg38**
-- Outputs:
-  - Interactive HTML report (Plotly and webfonts are fetched from a CDN, so
-    charts need network access when the report is opened)
-  - Per-region summary TSV
-  - Per-CpG methylation TSV
-  - IGV-ready BED tracks (unphased + HP1 + HP2)
-- Control reference ranges supplied at run time with `--controls`. **No control
-  file ships with the package** — see Controls below
-- Rich terminal output with progress and flagged-region summary
+**No control data is held in this repository or shipped with the package.** A control
+cohort built from clinical samples is patient-derived data; it is kept as reference data
+on the analysis machine and passed in at run time with `--controls`.
 
 ---
 
-## Covered Disorders & Regions
+## How R2 uses MethReport
 
-| Disorder | DMRs |
+R2 installs MethReport from a pinned tag in a container and runs four steps:
+
+| Step | What it does | Tool |
+|---|---|---|
+| `IMPRINTING_REGIONS` | Writes the DMR interval list (padded by 100 bp) from `methreport.regions.get_regions("hg38")`, so the pileup cannot drift from the regions analysed | MethReport (Python API) |
+| `IMPRINTING_PILEUP` | Two `modkit pileup` runs over those intervals on the haplotagged BAM: one unphased, one partitioned by `HP` | modkit |
+| `IMPRINTING_ANALYSIS` | `methreport run --bed ... --controls ... --require-controls` | MethReport |
+| `IMPRINTING_REPORT` | Builds R2's own self-contained HTML report from the summary and per-CpG tables. The clinical wording comes from R2's controlled `assets/imprinting_conditions.json`, not from this package | R2 |
+
+From MethReport R2 keeps `<sample>_summary.tsv`, `<sample>_cpg_methylation.tsv` and
+the three BED tracks. MethReport's own interactive HTML page is not used: it loads Plotly
+and webfonts from a CDN, so it does not render offline. `--no-html` skips it.
+
+The equivalent commands, outside the pipeline:
+
+```bash
+# Interval list for the pileup
+python - <<'EOF'
+from methreport.regions import get_regions
+with open("dmr_regions.bed3", "w") as bed:
+    for r in get_regions("hg38"):
+        bed.write(f"{r.chrom}\t{max(0, r.start - 100)}\t{r.end + 100}\n")
+EOF
+
+# Pileup: unphased, then partitioned by haplotype tag.
+# --combine-mods is left out on purpose: the cohort is counted as pure 5mC (code m),
+# and 5mC + 5hmC together (code C) reads a few percentage points higher.
+modkit pileup sample.haplotagged.bam sample.combined.bedmethyl \
+    --include-bed dmr_regions.bed3 --filter-threshold 0.5 \
+    --cpg --combine-strands --ref GRCh38.fa
+modkit pileup sample.haplotagged.bam hp_split \
+    --include-bed dmr_regions.bed3 --filter-threshold 0.5 \
+    --cpg --combine-strands --partition-tag HP --ref GRCh38.fa
+# hp_split/1.bed and hp_split/2.bed are the two haplotypes
+
+# Analysis
+methreport run \
+    --bed sample.combined.bedmethyl \
+    --bed-hp1 hp_split/1.bed --bed-hp2 hp_split/2.bed \
+    --ref hg38 --sample SAMPLE --min-cov 5 \
+    --controls /path/to/ref/methreport/controls_hg38.tsv --require-controls \
+    --no-html --out results/
+```
+
+`--min-cov` must match the minimum coverage the control cohort was built with. With
+BEDMethyl input the modification-call threshold is applied by modkit
+(`--filter-threshold`); `--call-threshold` only affects `--bam` input.
+
+---
+
+## Regions
+
+15 DMRs, defined for hg38 (GRCh38) and T2T-CHM13v2.0. R2 runs on hg38.
+
+| Condition group | DMRs |
 |---|---|
 | TNDM | PLAGL1:alt-TSS-DMR |
 | SRS | GRB10:alt-TSS-DMR, MEST:alt-TSS-DMR, H19/IGF2:IG-DMR |
@@ -36,79 +85,37 @@ MethReport analyses Oxford Nanopore modbam files and produces an interactive HTM
 | MLID | PEG3:TSS-DMR |
 | PHP | GNAS-NESP:TSS-DMR, GNAS-AS1:TSS-DMR, GNASXL:Ex1-DMR, GNAS A/B:TSS-DMR |
 
+H19/IGF2:IG-DMR is marked unreliable because of long-read mismapping, and is never
+flagged. `methreport list-regions --ref hg38` prints the coordinates. The parental
+allele methylated at each DMR, with sources, is in `docs/direction_truth_table.tsv` and
+`docs/direction_review.md`; R2's report wording is checked against the same table.
+
+---
+
+## How a region is judged
+
+- **Controls.** Per-CpG z-scores against the cohort's mean and SD, using only positions
+  the controls show as imprinted (40-60%). A mean z beyond ±2 over at least 3
+  informative CpGs flags LOW or HIGH.
+- **Allelic asymmetry.** With at least 5 CpGs per haplotype, one haplotype ≥65% and the
+  other ≤35% is the normal imprinted pattern; both ≥65% is HIGH, both ≤35% is LOW.
+- **Combination.** Where the two disagree, the abnormal result is carried through and the
+  disagreement recorded. `confidence` says what the call rests on: `concordant`,
+  `discordant`, `controls only`, `asymmetry only`, `fixed threshold` or `none`.
+
 ---
 
 ## Installation
 
-```bash
-pip install methreport
-```
-
-Or from source:
+R2 installs a pinned tag. To do the same:
 
 ```bash
-git clone https://github.com/j-jamshidi/MethReport.git
+git clone --depth 1 --branch <tag> https://github.com/j-jamshidi/MethReport.git
 cd MethReport
-pip install -e ".[dev]"
+pip install .            # or: pip install -e ".[dev]" for development
 ```
 
-**Requirements:** Python ≥ 3.10, samtools (for BAM indexing)
-
----
-
-## Quick Start
-
-### 1. Prepare your modbam file
-
-Your BAM must be:
-- Produced with ONT's `wf-human-variation` using `--mod` and `--phased` flags
-- Sorted and indexed:
-
-```bash
-samtools sort -o sample.sorted.bam sample.bam
-samtools index sample.sorted.bam
-```
-
-### 2. Run MethReport
-
-```bash
-# T2T-CHM13v2.0 reference (recommended)
-methreport run --bam sample.sorted.bam --ref t2t --out results/
-
-# hg38 reference
-methreport run --bam sample.sorted.bam --ref hg38 --out results/
-
-# With custom sample name
-methreport run --bam sample.sorted.bam --ref t2t --sample PATIENT_001 --out results/
-```
-
-### Prefer modkit BEDMethyl over the BAM
-
-`--bam` parses MM/ML tags directly, which merges strands less accurately than
-modkit does. On a 30x phased HG002 BAM the two paths differ materially: mean
-methylation read 5-17 percentage points lower through `--bam`, the mean z-score
-against controls sat at -0.93 rather than -0.20, and one region was flagged
-abnormal that the BEDMethyl path called normal with both methods agreeing.
-Phasing also survives better, with per-haplotype evidence available for 10 of
-14 regions against 6 of 14.
-
-Use `--bed` where you can:
-
-```bash
-modkit pileup sample.bam unphased.bed --cpg --combine-strands --ref genome.fa
-modkit pileup sample.bam hp_dir      --cpg --combine-strands --ref genome.fa \\
-    --partition-tag HP --prefix hp
-
-methreport run --bed unphased.bed \\
-    --bed-hp1 hp_dir/hp_1.bed --bed-hp2 hp_dir/hp_2.bed \\
-    --ref hg38 --out results/
-```
-
-### 3. Open the report
-
-```
-results/PATIENT_001_methreport.html
-```
+Requires Python ≥ 3.10. modkit is needed to make the BEDMethyl input.
 
 ---
 
@@ -118,30 +125,68 @@ results/PATIENT_001_methreport.html
 methreport run [OPTIONS]
 
 Input (choose one):
-  --bam PATH         Indexed modbam file (.bam)
-  --bed PATH         modkit BEDMethyl, unphased (recommended)
-  --bed-hp1 PATH     modkit BEDMethyl for haplotype 1 (used with --bed)
-  --bed-hp2 PATH     modkit BEDMethyl for haplotype 2 (used with --bed)
-  --list PATH        Text file of BAM paths, one per line, for batch analysis
+  --bed PATH          modkit BEDMethyl, unphased (recommended; what R2 uses)
+  --bed-hp1 PATH      modkit BEDMethyl for haplotype 1 (with --bed)
+  --bed-hp2 PATH      modkit BEDMethyl for haplotype 2 (with --bed)
+  --bam PATH          Indexed modbam file (BAM with MM/ML tags, HP tags if phased)
+  --list PATH         Text file of BAM paths, one per line, for batch analysis
 
 Options:
-  --ref  -r TEXT     Reference genome: 't2t' or 'hg38'  [default: t2t]
-  --out  -o PATH     Output directory  [default: methreport_output]
-  --sample -s TEXT   Sample identifier (default: BAM filename)
-  --controls -c PATH User-supplied controls TSV/XLSX
-  --replace-controls Discard any controls found in methreport/data/
-  --require-controls Fail if no controls are loaded, instead of judging by
-                     allelic asymmetry alone
-  --min-cov INT      Minimum CpG coverage  [default: 5]
-  --call-threshold   MM/ML probability threshold  [default: 0.5]
-  --no-bed-tracks    Skip BED track output
-  --no-tsv           Skip TSV export
-  --verbose -v       Debug logging
+  --ref  -r TEXT      Reference genome: 'hg38' or 't2t'  [default: hg38]
+  --out  -o PATH      Output directory  [default: methreport_output]
+  --sample -s TEXT    Sample identifier (default: input filename)
+  --controls -c PATH  Control cohort TSV/XLSX; the only source of controls
+  --require-controls  Fail if no controls are loaded, instead of judging by
+                      allelic asymmetry alone (R2 always sets this)
+  --min-cov INT       Minimum CpG coverage  [default: 5]
+  --call-threshold    MM/ML probability threshold, --bam only  [default: 0.5]
+  --no-html           Skip the interactive HTML page
+  --no-bed-tracks     Skip BED track output
+  --no-tsv            Skip TSV export
+  --verbose -v        Debug logging
+```
+
+`--bed` is preferred over `--bam`. Parsing MM/ML tags directly merges strands less
+accurately than modkit: on a 30x phased HG002 BAM, mean methylation read 5-17 percentage
+points lower through `--bam`, and per-haplotype evidence was available for 6 of 14
+regions against 10 of 14 through `--bed`.
+
+Other commands:
+
+```bash
+methreport validate sample.bam          # check a BAM carries MM/ML tags
+methreport list-regions --ref hg38      # list the DMRs
+methreport controls build ...           # pool per-sample tables into a cohort (below)
 ```
 
 ---
 
+## Output Files
+
+| File | Used by R2 | Description |
+|---|---|---|
+| `<sample>_summary.tsv` | yes | One row per region (columns below) |
+| `<sample>_cpg_methylation.tsv` | yes | Per-CpG values: `region`, `haplotype` (unphased, hp1, hp2), `chrom`, `position`, `n_total`, `n_methyl`, `methylation_pct` |
+| `<sample>_unphased.bed`, `_hp1.bed`, `_hp2.bed` | yes | IGV tracks, coloured by methylation |
+| `<sample>_methreport.html` | no | Interactive page; needs network access to render. Skipped with `--no-html` |
+
+Summary columns: `region`, `disorder`, `chrom`, `start`, `end`, `n_cpg`,
+`n_informative_cpg`, `mean_coverage`, `mean_coverage_hp1`, `mean_coverage_hp2`,
+`methylation_pct`, `methylation_pct_hp1`, `methylation_pct_hp2`, `z_score`, `flag`,
+`flag_controls`, `flag_asymmetry`, `hp_delta`, `confidence`, `evidence`, `unreliable`,
+`unreliable_reason`.
+
+HP1 and HP2 are arbitrary haplotype labels and do not identify the parent of origin.
+
+---
+
 ## Controls
+
+No control file is held in this repository or shipped with the package, and the package
+never looks for one: the file given with `--controls` is the only source.
+`tests/test_no_control_data.py` fails if a control-like data file is committed, and
+`.gitignore` excludes them. In R2 the cohort and its provenance file sit under the
+pipeline's reference directory (`--imprinting_controls`, `--imprinting_provenance`).
 
 Two schemas are accepted and detected by column name:
 
@@ -150,99 +195,55 @@ long        region_name  position  sample_id  methylation_pct
 aggregated  region_name  position  mean  sd  [n_controls]
 ```
 
-Use the long form for your own cohort, one row per CpG per control sample:
+A long-form cohort is reduced to per-position mean, SD and count on load, so the two give
+identical reference ranges. Keep the long form in the laboratory, since only it can be
+extended sample by sample; if a cohort ever has to be shared, share the aggregated form.
 
-```
-region_name           position     sample_id   methylation_pct
-PLAGL1_alt_TSS_DMR    145200350    ctrl_01     48.2
-```
+### Building a cohort
 
-Pass either form with `--controls my_controls.tsv`, and add
-`--replace-controls` to discard any file found in `methreport/data/` rather than
-supplement it. Add `--require-controls` for diagnostic runs, so that a mistyped
-path or a missing file is an error instead of a quieter result. Two aggregated summaries of the same position cannot be pooled
-without each one's control count, so where both files cover a position the
-user's value is taken and a warning is logged.
-
-### Building an in-house cohort
-
-Analyse each control sample with `methreport run`, then pool the per-CpG TSVs it
-wrote (unphased rows only) into the long schema, with a provenance record:
+Run each control sample through the same pileup and `methreport run` as a test sample,
+then pool the per-CpG tables (unphased rows only) into the long schema with a provenance
+record:
 
 ```bash
 methreport controls build results/*/*_cpg_methylation.tsv \
-    --ref hg38 --out controls/controls_hg38.tsv \
+    --ref hg38 --out controls_hg38.tsv \
     --mod-code 5mC --basecaller-model <model> --pipeline-version <version>
 ```
 
-The provenance file (`controls_hg38.provenance.json`) lists the samples, the
-modification counted, the basecaller and pipeline versions, and the number of
-controls at each position. Use the same modification code for every sample
-analysed against these controls.
-
-### Obtaining the NanoImprint controls
-
-No control file ships with this package. A cohort built from clinical samples is
-patient-derived data and does not belong in a code repository, so keep yours in
-your laboratory's reference directory and pass it with `--controls`. Without
-controls every region falls back to allelic asymmetry between the haplotypes,
-which `confidence` records as `asymmetry only`.
-
-If a cohort ever has to be shared, share the aggregated form. A long-form file is
-reduced to per-position mean, SD and count on load, so an aggregated file gives
-identical reference ranges without one row per patient. Keep the long form in the
-laboratory, since only it carries `n` per position and can be extended sample by
-sample.
-
-The published NanoImprint
-spreadsheets give per-position mean and SD, with no per-sample values and no
-control count, so they convert to the aggregated schema:
-
-```bash
-git clone https://github.com/carolinehey/NanoImprint
-python scripts/convert_controls.py \
-    --t2t  NanoImprint/ctrls_2.xlsx \
-    --hg38 NanoImprint/ctrls_hg38.xlsx \
-    --out  controls/
-```
-
-That yields 2,196 positions across all 14 hg38 regions, and 2,211 for T2T.
-Positions are assigned to a DMR by coordinate using this package's own region
-definitions, so the two cannot drift apart; a position falling outside every
-region is reported and dropped.
-
-**The NanoImprint repository carries no licence**, so its control data is all
-rights reserved. Convert it for local use; do not redistribute the converted
-file or ship it inside a published image without the authors' permission.
-
----
-
-## Other Commands
-
-```bash
-# Validate a BAM has modbam tags
-methreport validate sample.bam
-
-# List all DMR regions
-methreport list-regions --ref t2t
-```
-
----
-
-## Output Files
-
-| File | Description |
-|---|---|
-| `<sample>_methreport.html` | Interactive HTML report |
-| `<sample>_summary.tsv` | Per-region mean methylation and flags |
-| `<sample>_cpg_methylation.tsv` | Per-CpG values (unphased + HP1 + HP2) |
-| `<sample>_unphased.bed` | IGV track — all reads |
-| `<sample>_hp1.bed` | IGV track — haplotype 1 |
-| `<sample>_hp2.bed` | IGV track — haplotype 2 |
+The provenance file (`controls_hg38.provenance.json`) lists the samples, the modification
+counted, the basecaller and pipeline versions, and the number of controls at each
+position. Write both files to the reference directory, not to this repository. A cohort is
+only comparable with samples basecalled, piled up and counted the same way (same
+modification code, same `--min-cov`).
 
 ---
 
 ## Release Notes
+
+### 0.4.0
+
+Aligns the tool and this README with how the R2 pipeline runs it, and removes every route
+by which control data could enter the package.
+
+- Controls come only from `--controls`. The package no longer looks for a bundled control
+  file in `methreport/data/`; `--replace-controls` is accepted but has no effect, so
+  existing command lines still parse. Results are unchanged for any run that supplied
+  its cohort with `--controls`, which is how R2 runs it.
+- `scripts/convert_controls.py`, which converted a published third-party control set, is
+  removed. R2 does not use published controls.
+- `.gitignore` no longer makes exceptions for data in `methreport/data/`, and excludes
+  spreadsheet and provenance files. `tests/test_no_control_data.py` fails if a control-like
+  data file is tracked.
+- New `--no-html` option skips the interactive page, which loads its libraries from a CDN.
+  Default behaviour is unchanged.
+- `--ref` now defaults to `hg38`, the build R2 uses. R2 passes `--ref` explicitly, so its
+  runs are unaffected.
+- A warning is logged when a BEDMethyl file uses modification code `C` (5mC and 5hmC
+  combined), which does not compare with a cohort counted as pure 5mC.
+- README rewritten around the R2 workflow, outputs and summary columns.
+
+No change to region coordinates, thresholds or flagging logic.
 
 ### 0.3.2
 
@@ -286,8 +287,9 @@ against the report text and region labels.
 
 ## Data Source
 
-Region coordinates and control data derived from
-[NanoImprint](https://github.com/carolinehey/NanoImprint) by Caroline Hey.
+Region coordinates derived from
+[NanoImprint](https://github.com/carolinehey/NanoImprint) by Caroline Hey. No control
+data from NanoImprint or any other source is included.
 
 ---
 

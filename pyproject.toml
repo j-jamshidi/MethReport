@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "methreport"
-version = "0.3.2"
-description = "Clinical-grade DNA methylation imprinting disorder report from modbam files"
+version = "0.4.0"
+description = "Methylation analysis of imprinting-disorder DMRs from ONT modkit BEDMethyl or modbam files"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

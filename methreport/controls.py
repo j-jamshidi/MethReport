@@ -7,20 +7,21 @@ name and normalised to the same internal form:
     aggregated  region_name  position  mean  sd  [n_controls]
 
 The long schema is what a laboratory gets from its own control cohort, one row
-per CpG per control sample. The aggregated schema is what the published
-NanoImprint spreadsheets provide (carolinehey/NanoImprint): per-position mean
-and standard deviation with no per-sample values, no control count, and
-therefore nothing from which the long form could be reconstructed.
+per CpG per control sample. The aggregated schema is a per-position summary
+(mean, standard deviation and, where known, the number of controls), which is
+the form in which a cohort can be shared without one row per sample.
 
 Everything downstream consumes the aggregated form, so a long-form cohort is
-reduced to per-position mean and SD on load. Users can supply additional or
-replacement controls via the --controls flag.
+reduced to per-position mean and SD on load.
+
+No control data ships with this package. A cohort built from clinical samples
+is patient-derived data and does not belong in a code repository or a published
+image, so the only source of controls is the file passed with --controls.
 """
 
 from __future__ import annotations
 
 import logging
-from importlib import resources
 from pathlib import Path
 
 import numpy as np
@@ -86,25 +87,6 @@ def normalise_controls(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
-def load_bundled_controls(genome: str) -> pd.DataFrame:
-    """Load the bundled control dataset for the given genome.
-
-    Returns a DataFrame with columns:
-        region_name, position, sample_id, methylation_pct
-    """
-    genome = genome.lower()
-    filename = f"controls_{genome}.tsv"
-    try:
-        data_path = resources.files("methreport.data").joinpath(filename)
-        df = normalise_controls(pd.read_csv(str(data_path), sep="\t"))
-        log.info("Loaded %d bundled control positions for %s", len(df), genome)
-        return df
-    except (FileNotFoundError, ModuleNotFoundError, TypeError):
-        log.warning("Bundled controls for '%s' not found at %s — flagging will "
-                    "fall back to allelic asymmetry", genome, filename)
-        return empty_controls()
-
-
 def load_user_controls(path: Path | str) -> pd.DataFrame:
     """Load user-supplied controls TSV.
 
@@ -135,38 +117,20 @@ def merge_controls(
     user_controls_path: Path | str | None = None,
     replace: bool = False,
 ) -> pd.DataFrame:
-    """Return merged control DataFrame.
+    """Return the control table for a run.
 
-    If replace=True, bundled controls are replaced by user controls.
-    Otherwise user controls are appended.
+    Controls come only from the file passed with --controls; with none given the
+    table is empty and each region is judged on allelic asymmetry where the
+    sample is phased, otherwise on fixed thresholds.
+    `genome` and `replace` are accepted for compatibility with earlier callers
+    and do not change the result: there is no bundled set to supplement or
+    replace.
     """
-    if replace and user_controls_path is not None:
-        return load_user_controls(user_controls_path)
-
-    bundled = load_bundled_controls(genome)
     if user_controls_path is None:
-        return bundled
-
-    user = load_user_controls(user_controls_path)
-    if bundled.empty:
-        return user
-
-    # Both sides are per-position mean and SD. Two such summaries cannot be
-    # pooled without each one's control count, which the published controls do
-    # not record, so a position present in both takes the user's value rather
-    # than a fabricated combination.
-    keys = set(zip(user["region_name"], user["position"]))
-    overlapping = bundled.apply(
-        lambda row: (row["region_name"], row["position"]) in keys, axis=1)
-    if overlapping.any():
-        log.warning("%d bundled control positions are also in %s and were "
-                    "replaced by it; pass --replace-controls to discard the "
-                    "bundled set entirely", int(overlapping.sum()), path_name(user_controls_path))
-    return pd.concat([bundled[~overlapping], user], ignore_index=True)
-
-
-def path_name(path: Path | str) -> str:
-    return Path(path).name
+        log.warning("No control file supplied for '%s' — regions will be judged on "
+                    "allelic asymmetry where phased, otherwise on fixed thresholds", genome)
+        return empty_controls()
+    return load_user_controls(user_controls_path)
 
 
 def compute_reference_ranges(
