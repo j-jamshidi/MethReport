@@ -212,68 +212,10 @@ modification code, same `--min-cov`).
 
 ---
 
-## Release Notes
+## Releases
 
-### 0.4.0
-
-Removes every route
-by which control data could enter the package.
-
-- Controls come only from `--controls`. The package no longer looks for a bundled control
-  file in `methreport/data/`; `--replace-controls` is accepted but has no effect, so
-  existing command lines still parse. Results are unchanged for any run that supplied
-  its cohort with `--controls`.
-- `scripts/convert_controls.py`, which converted a published third-party control set, is
-  removed.
-- `.gitignore` no longer makes exceptions for data in `methreport/data/`, and excludes
-  spreadsheet and provenance files. `tests/test_no_control_data.py` fails if a control-like
-  data file is tracked.
-- New `--no-html` option skips the interactive page, which loads its libraries from a CDN.
-  Default behaviour is unchanged.
-- `--ref` now defaults to `hg38`. Runs that pass `--ref` explicitly are unaffected.
-- A warning is logged when a BEDMethyl file uses modification code `C` (5mC and 5hmC
-  combined), which does not compare with a cohort counted as pure 5mC.
-- README rewritten around the recommended workflow, outputs and summary columns.
-
-No change to region coordinates, thresholds or flagging logic.
-
-### 0.3.2
-
-Packaging correction. The 0.3.1 tag was published without
-`docs/direction_truth_table.tsv`, because the repository ignores `*.tsv` to keep
-control cohorts out and the file was caught by that rule; its tests therefore
-could not run from a clean clone. 0.3.2 adds the file (with a narrow exception to
-the rule) and changes nothing else. Use 0.3.2 rather than 0.3.1.
-
-### 0.3.1
-
-Correction to the clinical wording in the report. In 0.3.0 the explanatory text
-for the Prader-Willi / Angelman entry had the direction inverted: it described
-hypomethylation at SNURF:TSS-DMR and MAGEL2:TSS-DMR as Prader-Willi syndrome and
-hypermethylation as Angelman syndrome. Both DMRs are methylated on the maternal
-allele, so hypermethylation indicates Prader-Willi syndrome and hypomethylation
-indicates Angelman syndrome. The numeric LOW/HIGH flags were not affected; only
-the text shown beside them was.
-
-A review of every disorder entry found further errors, also corrected:
-
-- Silver-Russell syndrome: GRB10:alt-TSS-DMR and MEST:alt-TSS-DMR are maternally
-  methylated, so upd(7)mat gives hypermethylation, not hypomethylation.
-- Kagami-Ogata / Temple syndrome: MEG8:Int2-DMR is maternally methylated and moves
-  opposite to the DLK1/MEG3:IG-DMR and MEG3:TSS-DMR; MEG8 is a maternally expressed gene.
-- PHP: the PHP1B pattern arises with paternal (not maternal) UPD of 20q, and
-  methylation at GNAS-NESP:TSS-DMR increases (it does not decrease).
-- `expected_methylation` labels for GRB10:alt-TSS-DMR, MEG8:Int2-DMR and
-  GNAS A/B:TSS-DMR were changed to "maternal". This field is not used by the
-  flagging logic.
-
-Coordinates, region names and flagging logic are unchanged. The description of
-each condition is printed in every report, flagged or not, so every report
-produced by 0.3.0 carries the wrong wording for the affected entries and should be
-reviewed. The evidence for each statement is in
-`docs/direction_review.md`, and the allele and direction for each DMR is recorded in
-`docs/direction_truth_table.tsv`, which `tests/test_direction_truth_table.py` checks
-against the report text and region labels.
+Release notes for each version are on the
+[Releases page](https://github.com/j-jamshidi/MethReport/releases).
 
 ---
 
