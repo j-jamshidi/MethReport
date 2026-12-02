@@ -194,6 +194,7 @@ extended sample by sample; if a cohort ever has to be shared, share the aggregat
 ### Building a cohort
 
 Run each control sample through the same pileup and `methreport run` as a test sample,
+leaving out `--controls` and `--require-controls` because no cohort exists yet,
 then pool the per-CpG tables (unphased rows only) into the long schema with a provenance
 record:
 
