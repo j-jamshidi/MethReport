@@ -18,6 +18,7 @@ venv/
 *.xlsx
 *.xls
 *.csv
+*.txt
 *.provenance.json
 *.html
 .DS_Store

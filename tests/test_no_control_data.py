@@ -14,7 +14,9 @@ ROOT = Path(__file__).resolve().parent.parent
 # Files that legitimately carry tabular data and are not controls.
 ALLOWED_TABULAR = {"docs/direction_truth_table.tsv"}
 
-CONTROL_SUFFIXES = (".tsv", ".csv", ".xlsx", ".xls", ".provenance.json", ".bed", ".bedmethyl")
+# Every format load_user_controls accepts, plus pileup and provenance files.
+CONTROL_SUFFIXES = (".tsv", ".txt", ".csv", ".xlsx", ".xls", ".provenance.json", ".bed",
+                    ".bedmethyl")
 
 
 def _tracked_files() -> list[str]:

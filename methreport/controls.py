@@ -120,14 +120,15 @@ def merge_controls(
     """Return the control table for a run.
 
     Controls come only from the file passed with --controls; with none given the
-    table is empty and every region is judged on allelic asymmetry alone.
+    table is empty and each region is judged on allelic asymmetry where the
+    sample is phased, otherwise on fixed thresholds.
     `genome` and `replace` are accepted for compatibility with earlier callers
     and do not change the result: there is no bundled set to supplement or
     replace.
     """
     if user_controls_path is None:
-        log.warning("No control file supplied for '%s' — flagging will fall back "
-                    "to allelic asymmetry", genome)
+        log.warning("No control file supplied for '%s' — regions will be judged on "
+                    "allelic asymmetry where phased, otherwise on fixed thresholds", genome)
         return empty_controls()
     return load_user_controls(user_controls_path)
 

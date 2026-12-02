@@ -299,7 +299,8 @@ def run_analysis(
         Minimum read depth at a CpG site to include it.
     user_controls_path:
         Control cohort TSV/XLSX. The only source of controls: none ships with
-        the package. Without it every region is judged on allelic asymmetry.
+        the package. Without it a region is judged on allelic asymmetry where
+        phased, otherwise on fixed thresholds.
     replace_controls:
         Ignored; kept for compatibility with earlier callers.
     """

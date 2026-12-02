@@ -11,7 +11,9 @@ Supply the cohort at run time with `--controls`, in either accepted schema:
     aggregated  region_name  position  mean  sd  [n_controls]
 
 Add `--require-controls` for diagnostic runs, so that a missing or mistyped path is an
-error. Without controls, `z_score_flag` has nothing to compare against and every region
-falls back to the allelic asymmetry between the two haplotypes, which `confidence`
-records as `asymmetry only`. See the Controls section of the top-level README for how a
+error. Without controls, `z_score_flag` has nothing to compare against. A region is then
+judged on the allelic asymmetry between the two haplotypes where haplotype files are given
+(`confidence` = `asymmetry only`), on the fixed 20%/80% thresholds applied to the unphased
+mean where they are not (`fixed threshold`), and not at all where nothing is measurable
+(`none`). See the Controls section of the top-level README for how a
 cohort is built.
