@@ -10,10 +10,15 @@ venv/
 *.bai
 *.csi
 *.bed
-!methreport/data/*.bed
+*.bedmethyl
 *.tsv
-!methreport/data/*.tsv
 !docs/direction_truth_table.tsv
+# Control cohorts and their provenance are reference data held on the analysis
+# machine, never in this repository (tests/test_no_control_data.py checks it).
+*.xlsx
+*.xls
+*.csv
+*.provenance.json
 *.html
 .DS_Store
 .pytest_cache/

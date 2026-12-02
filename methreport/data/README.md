@@ -1,14 +1,17 @@
 # Control data
 
-No control file ships with this package, deliberately: a cohort built from clinical
-samples is patient-derived data and does not belong in a code repository.
+This directory holds no control data, and the package never reads controls from it.
+A cohort built from clinical samples is patient-derived data and does not belong in a
+code repository or a published image. `tests/test_no_control_data.py` fails if a control
+file is added here or anywhere else in the repository.
 
-Supply one at run time with `--controls`, in either accepted schema:
+Supply the cohort at run time with `--controls`, in either accepted schema:
 
     long        region_name  position  sample_id  methylation_pct
     aggregated  region_name  position  mean  sd  [n_controls]
 
-Without controls, `z_score_flag` has nothing to compare against and every region falls
-back to the allelic asymmetry between the two haplotypes, which `confidence` records as
-`asymmetry only`. See the Controls section of the top-level README for how to build a
-cohort and for the licensing position on the published NanoImprint data.
+Add `--require-controls` for diagnostic runs, so that a missing or mistyped path is an
+error. Without controls, `z_score_flag` has nothing to compare against and every region
+falls back to the allelic asymmetry between the two haplotypes, which `confidence`
+records as `asymmetry only`. See the Controls section of the top-level README for how a
+cohort is built.

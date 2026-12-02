@@ -27,6 +27,9 @@ untagged reads:
       --partition-tag HP --prefix hp
   # hp_dir/hp_1.bed, hp_dir/hp_2.bed, hp_dir/hp_ungrouped.bed
 
+Leave out --combine-mods: it counts 5mC with 5hmC under code C, which does not
+compare with a cohort counted as pure 5mC (code m).
+
 Or from wf-human-variation (--mod --phased flags), which outputs:
   sample.methyl.cpg.acc.bed        (unphased)
   sample.methyl.cpg.hp1.acc.bed    (HP1)
@@ -96,6 +99,13 @@ def _load_bed(path: Path) -> pd.DataFrame:
             f"{list(_MOD_TYPES_5MC)}. Check that the file is modkit pileup output "
             f"and that it was not written for a different modification."
         )
+
+    if "C" in used_codes:
+        log.warning(
+            "%s: modification code C means 5mC and 5hmC counted together "
+            "(modkit --combine-mods). This reads a few percentage points higher than "
+            "pure 5mC (code m); compare it only against controls counted the same way.",
+            path.name)
 
     df = pd.DataFrame(rows, columns=["chrom", "position", "n_valid_cov", "pct_modified"])
     log.info("%s: loaded %d 5mC sites from code %s", path.name, len(df),

@@ -298,9 +298,10 @@ def run_analysis(
     min_coverage:
         Minimum read depth at a CpG site to include it.
     user_controls_path:
-        Optional user-supplied controls TSV/XLSX to supplement or replace bundled data.
+        Control cohort TSV/XLSX. The only source of controls: none ships with
+        the package. Without it every region is judged on allelic asymmetry.
     replace_controls:
-        If True, bundled controls are replaced rather than supplemented.
+        Ignored; kept for compatibility with earlier callers.
     """
     if bed_unphased is not None and bam_path is not None:
         raise ValueError("Provide either bam_path or bed_unphased, not both.")

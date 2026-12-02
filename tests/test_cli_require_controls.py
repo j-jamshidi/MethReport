@@ -24,3 +24,11 @@ def test_fails_on_a_missing_controls_file(tmp_path):
         app, _args(tmp_path, "--require-controls", "--controls", str(tmp_path / "nope.tsv")))
     assert result.exit_code == 1
     assert "could not be loaded" in result.output.replace("\n", " ")
+
+
+def test_controls_never_come_from_the_package(tmp_path):
+    from methreport.controls import merge_controls
+
+    for genome in ("hg38", "t2t"):
+        assert merge_controls(genome).empty
+        assert merge_controls(genome, replace=True).empty
