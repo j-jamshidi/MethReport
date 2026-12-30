@@ -18,14 +18,8 @@ Column indices (0-based):
   [9] N_valid_cov
   [10] pct_modified (0–100)
 
-Phased analysis requires three separate files: unphased, hp1, hp2.
-These are produced by two modkit runs, one plain and one partitioned by the HP
-tag. The partitioned run writes a directory, one file per tag value plus one for
-untagged reads:
-  modkit pileup sample.bam unphased.bed --cpg --combine-strands --ref genome.fa
-  modkit pileup sample.bam hp_dir --cpg --combine-strands --ref genome.fa \
-      --partition-tag HP --prefix hp
-  # hp_dir/hp_1.bed, hp_dir/hp_2.bed, hp_dir/hp_ungrouped.bed
+Phased analysis needs three files: all reads, haplotype 1 and haplotype 2. The README
+gives the modkit commands for each modkit version.
 
 Leave out --combine-mods: it counts 5mC with 5hmC under code C, which does not
 compare with a cohort counted as pure 5mC (code m).
@@ -51,11 +45,12 @@ log = logging.getLogger(__name__)
 # Modkit writes "m" for 5mC. Run with --combine-mods it instead writes "C",
 # meaning 5mC and 5hmC counted together; both are accepted here because a file
 # whose code is not recognised otherwise yields no sites at all, and a report of
-# fourteen empty regions is far more dangerous than a refusal.
+# empty regions is far more dangerous than a refusal.
 _MOD_TYPES_5MC = ("m", "C")
 _COL_CHROM   = 0
 _COL_START   = 1
 _COL_MODTYPE = 3
+_COL_STRAND  = 5
 _COL_COV     = 9
 _COL_PCT     = 10
 
@@ -66,11 +61,12 @@ def _load_bed(path: Path) -> pd.DataFrame:
     n_skipped = 0
     used_codes: set[str] = set()
     rejected_codes: set[str] = set()
+    strands: set[str] = set()
     with open(path) as fh:
         for line in fh:
             if line.startswith("#") or line.startswith("track") or line.startswith("browser"):
                 continue
-            parts = line.rstrip("\n").split("\t")
+            parts = line.split()    # older modkit separates some columns with spaces
             if len(parts) <= _COL_PCT:
                 n_skipped += 1
                 continue
@@ -79,6 +75,7 @@ def _load_bed(path: Path) -> pd.DataFrame:
                 rejected_codes.add(code)
                 continue
             used_codes.add(code)
+            strands.add(parts[_COL_STRAND])
             try:
                 rows.append((
                     parts[_COL_CHROM],
@@ -99,6 +96,12 @@ def _load_bed(path: Path) -> pd.DataFrame:
             f"{list(_MOD_TYPES_5MC)}. Check that the file is modkit pileup output "
             f"and that it was not written for a different modification."
         )
+
+    if "-" in strands:
+        log.warning(
+            "%s: strands are not combined, so each CpG is counted twice and reverse-strand "
+            "positions do not match the controls. Run modkit pileup with --combine-strands.",
+            path.name)
 
     if "C" in used_codes:
         log.warning(

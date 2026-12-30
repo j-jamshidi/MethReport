@@ -1,10 +1,14 @@
-"""Generate a self-contained interactive HTML report using Plotly."""
+"""Generate an interactive HTML report using Plotly.
+
+The page loads Plotly and its webfonts from a CDN, so it needs network access to render.
+"""
 
 from __future__ import annotations
 
 import json
 import logging
 from datetime import datetime
+from html import escape
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +18,7 @@ from plotly.subplots import make_subplots
 from methreport import __version__
 from methreport.analysis import RegionResult, SampleAnalysis
 from methreport.controls import FLAG_HIGH, FLAG_LOW
-from methreport.disorders import DISORDER_INFO, DisorderInfo, get_disorder_info
+from methreport.disorders import DisorderInfo, get_disorder_info
 from methreport.reader import RegionMethylation
 
 log = logging.getLogger(__name__)
@@ -197,14 +201,16 @@ def _build_stats_tiles(analysis: SampleAnalysis) -> str:
     phased_txt = "Yes" if is_phased else "No"
     phased_sub = "HP1/HP2 available" if is_phased else "Unphased only"
     flag_cls = "tile-danger" if n_flagged > 0 else "tile-success"
-    flag_icon = "⚠" if n_flagged > 0 else "✓"
+    flag_icon = "⚠ " if n_flagged > 0 else ""
+    if n_flagged == 0 and (analysis.unmeasured_regions or not analysis.assessed_regions):
+        flag_cls = "tile-neutral"
 
     return f"""
     <div class="stats-row">
       <div class="stat-tile tile-primary">
         <div class="tile-value">{n_total}</div>
         <div class="tile-label">Regions analysed</div>
-        <div class="tile-sub">14 imprinting DMRs</div>
+        <div class="tile-sub">{len(analysis.assessed_regions)} with a result</div>
       </div>
       <div class="stat-tile tile-neutral">
         <div class="tile-value">{n_cpg:,}</div>
@@ -212,9 +218,9 @@ def _build_stats_tiles(analysis: SampleAnalysis) -> str:
         <div class="tile-sub">Above coverage threshold</div>
       </div>
       <div class="stat-tile {flag_cls}">
-        <div class="tile-value">{flag_icon} {n_flagged}</div>
+        <div class="tile-value">{flag_icon}{n_flagged}</div>
         <div class="tile-label">Flagged regions</div>
-        <div class="tile-sub">&lt;{FLAG_LOW}% or &gt;{FLAG_HIGH}% methylation</div>
+        <div class="tile-sub">Low or high methylation</div>
       </div>
       <div class="stat-tile tile-neutral">
         <div class="tile-value">{phased_txt}</div>
@@ -224,21 +230,45 @@ def _build_stats_tiles(analysis: SampleAnalysis) -> str:
     </div>"""
 
 
+def _labels(results: list[RegionResult]) -> str:
+    return ", ".join(r.region.label for r in results)
+
+
+def _not_assessed_text(analysis: SampleAnalysis) -> str:
+    """Name the regions a reader must not take as normal."""
+    parts = []
+    if analysis.unmeasured_regions:
+        parts.append(f"No result (no data at the required coverage): "
+                     f"{_labels(analysis.unmeasured_regions)}.")
+    if analysis.unreliable_regions:
+        parts.append(f"Measured but not assessed (unreliable region): "
+                     f"{_labels(analysis.unreliable_regions)}.")
+    return " ".join(parts)
+
+
 def _build_interpretation_section(analysis: SampleAnalysis) -> str:
     flagged = analysis.flagged_regions
+    not_assessed = _not_assessed_text(analysis)
     if not flagged:
-        return """
+        n_assessed, n_total = len(analysis.assessed_regions), len(analysis.results)
+        if n_assessed == 0:
+            icon, panel, title = "⚠", "normal-panel panel-incomplete", "No region could be assessed"
+            text = "This run gives no information about imprinting."
+        else:
+            incomplete = bool(analysis.unmeasured_regions)
+            icon = "⚠" if incomplete else "✓"
+            panel = "normal-panel panel-incomplete" if incomplete else "normal-panel"
+            title = f"No abnormal methylation in the {n_assessed} of {n_total} regions assessed"
+            text = ("Normal methylation does not exclude an imprinting disorder caused by "
+                    "another mechanism. Clinical correlation is recommended.")
+        return f"""
     <section id="interpretation" class="section">
       <h2 class="section-heading">Clinical Interpretation</h2>
-      <div class="normal-panel">
-        <div class="normal-icon">✓</div>
+      <div class="{panel}">
+        <div class="normal-icon">{icon}</div>
         <div>
-          <div class="normal-title">All regions show normal methylation</div>
-          <div class="normal-sub">
-            Methylation levels at all 14 DMRs are within the expected reference range
-            (30–75%). No imprinting disorder is indicated by methylation analysis alone.
-            Clinical correlation is always recommended.
-          </div>
+          <div class="normal-title">{title}</div>
+          <div class="normal-sub">{not_assessed} {text}</div>
         </div>
       </div>
     </section>"""
@@ -265,6 +295,7 @@ def _build_interpretation_section(analysis: SampleAnalysis) -> str:
             The findings below may indicate an imprinting disorder. This report is
             intended for use by qualified clinical professionals and does not constitute
             a standalone clinical diagnosis. Further confirmatory testing is recommended.
+            {not_assessed}
           </div>
         </div>
       </div>
@@ -370,7 +401,7 @@ def _build_summary_table(analysis: SampleAnalysis) -> str:
         z_str    = f"{z:+.2f}"    if not np.isnan(z)     else "—"
         z_style  = ""
         if not np.isnan(z):
-            if abs(z) >= 2.0:
+            if abs(z) > 2.0:
                 z_style = 'style="color:#DC2626;font-weight:700;"'
             elif abs(z) >= 1.5:
                 z_style = 'style="color:#D97706;font-weight:600;"'
@@ -396,6 +427,7 @@ def _build_summary_table(analysis: SampleAnalysis) -> str:
           <td class="td-num">{hp2_str}</td>
           <td class="td-num" {z_style}>{z_str}</td>
           <td>{badge}</td>
+          <td title="{escape(r.evidence)}">{r.confidence}</td>
         </tr>""")
     return "\n".join(rows)
 
@@ -404,8 +436,6 @@ def _build_disorder_sections(
     disorder_groups: dict[str, list[dict]],
     analysis: SampleAnalysis,
 ) -> str:
-    # Build a quick lookup: disorder → flagged region names
-    flagged_names = {r.region.name for r in analysis.flagged_regions}
     html = ""
     for disorder, plots in disorder_groups.items():
         anchor = disorder.replace("/", "-").replace(" ", "-")
@@ -529,7 +559,7 @@ def _render_html(
     report_date: str,
     run_metadata: dict,
 ) -> str:
-    sample_id = analysis.sample_id
+    sample_id = escape(analysis.sample_id)
     genome = analysis.genome
     n_flagged = len(analysis.flagged_regions)
     n_total = len(analysis.results)
@@ -551,14 +581,17 @@ def _render_html(
     )
 
     meta_rows = "".join(
-        f"<tr><td class='meta-key'>{k}</td><td>{v}</td></tr>"
+        f"<tr><td class='meta-key'>{escape(k)}</td><td>{escape(str(v))}</td></tr>"
         for k, v in run_metadata.items()
     )
 
     header_status = (
         f'<div class="header-flag-pill">⚠ {n_flagged} region{"s" if n_flagged!=1 else ""} flagged</div>'
         if n_flagged > 0 else
-        '<div class="header-ok-pill">✓ All normal</div>'
+        '<div class="header-ok-pill">✓ No regions flagged</div>'
+        if analysis.assessed_regions and not analysis.unmeasured_regions else
+        f'<div class="header-flag-pill">⚠ {len(analysis.assessed_regions)} of {n_total} '
+        'regions assessed</div>'
     )
 
     return f"""<!DOCTYPE html>
@@ -784,8 +817,10 @@ body {{
   line-height: 1;
   margin-top: 2px;
 }}
+.panel-incomplete {{ background: #FFFBEB; border-color: #FDE68A; }}
 .normal-title {{ font-weight: 700; font-size: 1rem; color: #065F46; margin-bottom: 4px; }}
 .normal-sub   {{ font-size: 0.84rem; color: #047857; }}
+.panel-incomplete .normal-title, .panel-incomplete .normal-sub {{ color: #92400E; }}
 
 .abnormal-banner {{
   background: var(--danger-bg);
@@ -1170,8 +1205,9 @@ tbody tr:hover td {{ background: #F8FAFF; }}
               <th style="text-align:right">Methylation</th>
               <th style="text-align:right">HP1</th>
               <th style="text-align:right">HP2</th>
-              <th style="text-align:right" title="Mean z-score vs per-position control distribution. |z|≥2 triggers flag.">z-score</th>
+              <th style="text-align:right" title="Mean z-score vs per-position control distribution. |z| above 2 is flagged.">z-score</th>
               <th>Status</th>
+              <th title="What the status rests on. Hover over a row for detail.">Evidence</th>
             </tr>
           </thead>
           <tbody>

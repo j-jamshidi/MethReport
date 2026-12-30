@@ -1,8 +1,9 @@
-"""MethReport CLI — entry point for clinical methylation reporting."""
+"""MethReport command line."""
 
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from pathlib import Path
 from typing import Optional
 
@@ -12,6 +13,8 @@ from rich.logging import RichHandler
 from rich.panel import Panel
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
+
+from methreport import __version__
 
 app = typer.Typer(
     name="methreport",
@@ -31,6 +34,22 @@ app = typer.Typer(
 )
 
 console = Console()
+
+
+def _print_version(value: bool) -> None:
+    if value:
+        typer.echo(f"methreport {__version__}")
+        raise typer.Exit()
+
+
+@app.callback()
+def _root(
+    version: bool = typer.Option(
+        False, "--version", callback=_print_version, is_eager=True,
+        help="Print the version and exit.",
+    ),
+) -> None:
+    pass
 
 
 def _setup_logging(verbose: bool) -> None:
@@ -62,6 +81,14 @@ def _check_bam(bam: Path) -> str | None:
     return None
 
 
+def _extractor(fasta: Optional[Path]) -> str:
+    """Which route reads the BAM: modkit needs a reference FASTA."""
+    from methreport.modbam_pileup import modkit_available, modkit_version
+    if fasta is not None and modkit_available():
+        return f"modkit {'.'.join(map(str, modkit_version()))}"
+    return "internal MM/ML parser"
+
+
 def _run_single_bam(
     bam: Path,
     ref_norm: str,
@@ -74,6 +101,7 @@ def _run_single_bam(
     no_bed_tracks: bool,
     no_tsv: bool,
     no_html: bool = False,
+    fasta: Optional[Path] = None,
 ) -> tuple:
     """Run analysis on one BAM, write outputs to out_dir, return (analysis, report_path).
 
@@ -96,6 +124,7 @@ def _run_single_bam(
         sample_id=sid,
         bam_path=bam,
         call_threshold=call_threshold,
+        fasta_path=fasta,
         min_coverage=min_cov,
         user_controls_path=controls,
         replace_controls=replace_controls,
@@ -116,7 +145,7 @@ def _run_single_bam(
     from methreport.report import generate_report
     run_meta = {
         "Input": str(bam),
-        "Input mode": "modbam (MM/ML)",
+        "Input mode": f"modbam, {_extractor(fasta)}",
         "Min. coverage": str(min_cov),
         "Call threshold": str(call_threshold),
         "Controls": str(controls) if controls else "None supplied",
@@ -152,6 +181,11 @@ def run(
     call_threshold: float = typer.Option(
         0.5, "--call-threshold",
         help="MM/ML probability threshold for methylation calls (modbam only).",
+    ),
+    fasta: Optional[Path] = typer.Option(
+        None, "--fasta",
+        help="Indexed reference FASTA the BAM is aligned to. With it, modkit (if on PATH) "
+             "reads the BAM; without it, the internal MM/ML parser does (modbam only).",
     ),
     # Shared options
     ref: str = typer.Option(
@@ -207,7 +241,7 @@ def run(
         raise typer.Exit(1)
 
     if require_controls:
-        from methreport.controls import merge_controls
+        from methreport.controls import merge_controls, n_regions_covered
         try:
             loaded = merge_controls(ref_norm, controls, replace_controls)
         except (OSError, ValueError) as exc:
@@ -220,9 +254,22 @@ def run(
                 "regions by allelic asymmetry alone."
             )
             raise typer.Exit(1)
+        if n_regions_covered(loaded, ref_norm) == 0:
+            console.print(
+                f"[red]Error:[/red] no control position falls inside a {ref_norm} region. "
+                "The controls appear to be for another genome."
+            )
+            raise typer.Exit(1)
 
-    from methreport import __version__
-    from methreport.modbam_pileup import MODKIT_MIN_VERSION, modkit_version
+    if fasta is not None:
+        if bed is not None:
+            console.print("[red]Error:[/red] --fasta applies to --bam and --list only.")
+            raise typer.Exit(1)
+        for needed in (fasta, Path(f"{fasta}.fai")):
+            if not needed.exists():
+                console.print(f"[red]Error:[/red] not found: {needed} (index with: samtools faidx)")
+                raise typer.Exit(1)
+
 
     # ══════════════════════════════════════════════════════════════════════════
     # BATCH MODE  (--list)
@@ -237,12 +284,7 @@ def run(
             console.print(f"[red]Error:[/red] No BAM paths found in {bam_list}")
             raise typer.Exit(1)
 
-        mk_ver = modkit_version()
-        mk_label = (
-            f"modkit v{'.'.join(map(str, mk_ver))}"
-            if mk_ver and mk_ver >= MODKIT_MIN_VERSION
-            else "internal MM/ML parser"
-        )
+        mk_label = _extractor(fasta)
         out.mkdir(parents=True, exist_ok=True)
 
         console.print(Panel(
@@ -255,7 +297,9 @@ def run(
         ))
 
         # Pre-flight checks
-        errors = []
+        names = Counter(bp.stem for bp in bam_paths)
+        errors = [f"{n} BAMs are named {name}; outputs would overwrite each other"
+                  for name, n in names.items() if n > 1]
         for bp in bam_paths:
             err = _check_bam(bp)
             if err:
@@ -289,6 +333,7 @@ def run(
                         no_bed_tracks=no_bed_tracks,
                         no_tsv=no_tsv,
                         no_html=no_html,
+                        fasta=fasta,
                     )
                     prog.remove_task(t)
 
@@ -296,8 +341,11 @@ def run(
                 if flagged:
                     flag_str = ", ".join(f"{r.region.label} ({r.flag})" for r in flagged)
                     console.print(f"[red]  ⚠ {len(flagged)} flagged:[/red] {flag_str}")
+                elif not analysis.assessed_regions:
+                    console.print("[yellow]  ⚠ No region could be assessed[/yellow]")
                 else:
-                    console.print("[green]  ✓ All regions normal[/green]")
+                    console.print(f"[green]  ✓ None flagged[/green] ({len(analysis.assessed_regions)} "
+                                  f"of {len(analysis.results)} regions assessed)")
                 if report_path is not None:
                     console.print(f"  Report → [cyan]{report_path}[/cyan]")
                 all_analyses.append(analysis)
@@ -335,12 +383,7 @@ def run(
         sid = sample_id or bam.stem
         out.mkdir(parents=True, exist_ok=True)
 
-        mk_ver = modkit_version()
-        mk_label = (
-            f"modkit v{'.'.join(map(str, mk_ver))}"
-            if mk_ver and mk_ver >= MODKIT_MIN_VERSION
-            else "internal MM/ML parser"
-        )
+        mk_label = _extractor(fasta)
 
         console.print(Panel(
             f"[bold blue]MethReport v{__version__}[/bold blue]\n"
@@ -365,6 +408,7 @@ def run(
                 no_bed_tracks=no_bed_tracks,
                 no_tsv=no_tsv,
                 no_html=no_html,
+                fasta=fasta,
             )
             prog.remove_task(t)
 
@@ -483,10 +527,10 @@ def validate(
 
     if mk_ver and mk_ver >= MODKIT_MIN_VERSION:
         mk_str = ".".join(map(str, mk_ver))
-        console.print(f"[bold]modkit:[/bold]       [green]v{mk_str} — will be used for strand-aware extraction[/green]")
+        console.print(f"[bold]modkit:[/bold]       [green]v{mk_str} — used when --fasta is given[/green]")
     elif mk_ver:
         mk_str = ".".join(map(str, mk_ver))
-        console.print(f"[bold]modkit:[/bold]       [yellow]v{mk_str} (< 0.2.0) — upgrade for best accuracy[/yellow]")
+        console.print(f"[bold]modkit:[/bold]       [yellow]v{mk_str} is older than 0.2.0 and will not be used[/yellow]")
     else:
         console.print("[bold]modkit:[/bold]       [yellow]Not found — internal MM/ML parser will be used[/yellow]")
 
@@ -561,11 +605,11 @@ def _print_summary(analysis) -> None:
 
 def _print_batch_summary(analyses: list) -> None:
     """Print a condensed one-row-per-sample table after batch run."""
-    import numpy as np
 
     console.rule("[bold]Batch Summary[/bold]")
     table = Table(border_style="blue", show_lines=True)
     table.add_column("Sample", style="bold")
+    table.add_column("Assessed", justify="center")
     table.add_column("Flagged", justify="center")
     table.add_column("Flagged regions")
 
@@ -579,8 +623,10 @@ def _print_batch_summary(analyses: list) -> None:
             status_str = f"[red bold]{n}[/red bold]"
         else:
             flag_detail = "[dim]—[/dim]"
-            status_str = "[green]0[/green]"
-        table.add_row(analysis.sample_id, status_str, flag_detail)
+            status_str = "0"
+        table.add_row(analysis.sample_id,
+                      f"{len(analysis.assessed_regions)}/{len(analysis.results)}",
+                      status_str, flag_detail)
 
     console.print(table)
 
@@ -601,7 +647,6 @@ def _write_batch_summary_tsv(analyses: list, out_dir: Path) -> None:
     combined = pd.concat(rows, ignore_index=True)
     tsv_path = out_dir / "batch_summary.tsv"
     combined.to_csv(tsv_path, sep="\t", index=False)
-    import logging
     logging.getLogger(__name__).info("Batch summary TSV → %s", tsv_path)
 
 

@@ -1,35 +1,18 @@
-"""Extract methylation from phased modbam files without pre-generating BED files.
+"""Extract per-region methylation from a modbam file.
 
-Strategy (tried in order):
-  1. modkit subprocess — if modkit ≥ 0.2.0 is on PATH.
-     Runs two commands over all DMR regions at once:
-       a) unphased pileup  → combines + and − strand CpG calls correctly
-       b) partitioned pileup (--partition-tag HP) → auto-splits HP1 / HP2
-  2. Internal pysam fallback — if modkit is absent.
-     Applies the strand-normalisation fix directly: reverse-strand C calls are
-     shifted by −1 to align with the + strand CpG coordinate (same logic as
-     modkit --combine-strands).
+Two routes give the same counts:
 
-Why modkit is preferred
------------------------
-Our MM/ML parser finds C positions in each read's query sequence and maps them
-to reference coordinates via get_aligned_pairs(). For a CpG at ref position p:
+  1. modkit, when it is on PATH and a reference FASTA is given. One pileup covers all
+     reads and a second is partitioned by the HP tag.
+  2. An internal MM/ML parser otherwise. It takes CpG sites from the read sequence
+     instead of the reference.
 
-  • Forward-strand read  →  C at ref pos p   (correct)
-  • Reverse-strand read  →  C at ref pos p+1 (complement base — off by one)
-
-Without normalisation the same CpG generates counts at both p and p+1, halving
-apparent coverage and creating adjacent noise spikes. modkit handles this with
---combine-strands; our fallback applies the −1 shift manually.
-
-Reference
----------
-modkit documentation: https://nanoporetech.github.io/modkit/
-MM/ML spec: SAMv1 §1.7
+Both report a CpG at the position of its forward-strand C, with the two strands combined.
 """
 
 from __future__ import annotations
 
+import itertools
 import logging
 import shutil
 import subprocess
@@ -43,13 +26,14 @@ from methreport.reader import (
     CpGSite,
     RegionMethylation,
     _empty_result,
-    _parse_mm_ml_tags,
+    cpg_calls,
 )
-from methreport.regions import DMRegion, get_regions
+from methreport.regions import get_regions
 
 log = logging.getLogger(__name__)
 
 MODKIT_MIN_VERSION = (0, 2, 0)
+_PAD = 100
 
 # ─────────────────────────────────────────────────────────────────────────────
 # modkit helpers
@@ -84,21 +68,29 @@ def modkit_available() -> bool:
 # BAM introspection
 # ─────────────────────────────────────────────────────────────────────────────
 
-def bam_has_hp_tags(bam_path: Path, scan_limit: int = 2000) -> bool:
-    """Return True if any mapped read in the BAM carries an HP tag."""
-    bam = pysam.AlignmentFile(str(bam_path), "rb")
-    n = 0
-    for read in bam.fetch(until_eof=True):
-        if read.is_unmapped:
-            continue
-        if read.has_tag("HP"):
-            bam.close()
-            return True
-        n += 1
-        if n >= scan_limit:
-            break
-    bam.close()
-    return False
+def bam_has_hp_tags(bam_path: Path, genome: str | None = None, scan_limit: int = 2000) -> bool:
+    """Return True if any mapped read carries an HP tag.
+
+    With a genome given, only reads over its DMRs are checked. Otherwise the first
+    scan_limit mapped reads are.
+    """
+    with pysam.AlignmentFile(str(bam_path), "rb") as bam:
+        if genome is not None:
+            for region in get_regions(genome):
+                chrom = _bam_contig(bam, region.chrom)
+                if chrom and any(r.has_tag("HP") for r in bam.fetch(chrom, region.start, region.end)):
+                    return True
+            return False
+        mapped = (r for r in bam.fetch(until_eof=True) if not r.is_unmapped)
+        return any(r.has_tag("HP") for r in itertools.islice(mapped, scan_limit))
+
+
+def _bam_contig(bam: pysam.AlignmentFile, chrom: str) -> str | None:
+    """Name of a chromosome in this BAM, with or without the chr prefix."""
+    for name in (chrom, chrom.removeprefix("chr"), f"chr{chrom}"):
+        if name in bam.references:
+            return name
+    return None
 
 
 def _bam_uses_chr_prefix(bam_path: Path) -> bool:
@@ -113,11 +105,15 @@ def _bam_uses_chr_prefix(bam_path: Path) -> bool:
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _write_region_bed(genome: str, out_path: Path, use_chr: bool) -> None:
-    """Write a temporary BED file covering all DMR windows."""
+    """Write a BED file covering all DMR windows.
+
+    Windows are padded so that a CpG on a boundary keeps both strands. Sites outside
+    the region are dropped when the pileup is read.
+    """
     with open(out_path, "w") as fh:
         for r in get_regions(genome):
-            chrom = r.chrom if use_chr else r.chrom.lstrip("chr")
-            fh.write(f"{chrom}\t{r.start}\t{r.end}\t{r.name}\n")
+            chrom = r.chrom if use_chr else r.chrom.removeprefix("chr")
+            fh.write(f"{chrom}\t{max(0, r.start - _PAD)}\t{r.end + _PAD}\n")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -140,23 +136,6 @@ def _run_modkit(cmd: list[str], label: str, timeout: int = 300) -> bool:
         return False
 
 
-def _find_partition_file(search_dir: Path, hp_value: str) -> Path | None:
-    """Locate the modkit partition output file for the given HP value.
-
-    modkit names partition outputs as {prefix}_{value}.bed.
-    We search flexibly to handle minor naming differences across versions.
-    """
-    # Exact match first
-    for p in search_dir.glob(f"*_{hp_value}.bed"):
-        if "ungrouped" not in p.name:
-            return p
-    # Looser match
-    for p in search_dir.glob("*.bed"):
-        if "ungrouped" not in p.name and hp_value in p.stem.split("_"):
-            return p
-    return None
-
-
 # ─────────────────────────────────────────────────────────────────────────────
 # modkit extraction
 # ─────────────────────────────────────────────────────────────────────────────
@@ -166,14 +145,15 @@ def _extract_via_modkit(
     genome: str,
     min_coverage: int,
     call_threshold: float,
+    fasta_path: Path,
 ) -> dict[str, dict[str, RegionMethylation]]:
-    """Run modkit pileup once for all regions, return per-region results."""
+    """Run modkit pileup over all regions, return per-region results."""
     from methreport.bed_reader import _load_bed, extract_region_from_bed
 
     mk = modkit_path()
     regions = get_regions(genome)
     use_chr = _bam_uses_chr_prefix(bam_path)
-    has_hp = bam_has_hp_tags(bam_path)
+    has_hp = bam_has_hp_tags(bam_path, genome)
 
     with tempfile.TemporaryDirectory(prefix="methreport_") as tmp:
         tmpdir = Path(tmp)
@@ -181,20 +161,25 @@ def _extract_via_modkit(
         _write_region_bed(genome, region_bed, use_chr=use_chr)
 
         # Shared flags
-        # Note: modkit 0.6+ has no --no-header flag; default output has no header.
-        # Our _load_bed already skips any '#'-prefixed header lines defensively.
         base = [
-            mk, "pileup", str(bam_path),
             "--filter-threshold", str(call_threshold),
             "--combine-strands",   # merge + / − strand CpG calls
             "--cpg",               # restrict to CpG dinucleotides
+            "--ref", str(fasta_path),
             "--include-bed", str(region_bed),
         ]
+        # modkit 0.6 requires --modified-bases with --cpg, and replaced --partition-tag
+        # with --phased.
+        if (modkit_version() or ()) >= (0, 6, 0):
+            base += ["--modified-bases", "5mC", "5hmC"]
+            split_args, hp_names = ["--phased"], ("hp1.bedmethyl", "hp2.bedmethyl")
+        else:
+            split_args, hp_names = ["--partition-tag", "HP"], ("1.bed", "2.bed")
 
         # ── Unphased ──
         unphased_bed = tmpdir / "unphased.bed"
-        if not _run_modkit(base + [str(unphased_bed)], "unphased pileup"):
-            raise RuntimeError("modkit unphased pileup failed")
+        if not _run_modkit([mk, "pileup", str(bam_path), str(unphased_bed), *base], "unphased pileup"):
+            raise RuntimeError("modkit pileup failed; the message from modkit is above")
         unphased_df = _load_bed(unphased_bed)
         log.info("modkit unphased: %d 5mC sites across all regions", len(unphased_df))
 
@@ -203,25 +188,16 @@ def _extract_via_modkit(
         hp1_df, hp2_df = empty_df.copy(), empty_df.copy()
 
         if has_hp:
-            phase_prefix = str(tmpdir / "hp")
-            ok = _run_modkit(
-                base + [phase_prefix, "--partition-tag", "HP"],
-                "phased pileup",
+            hp_dir = tmpdir / "hp"
+            cmd = [mk, "pileup", str(bam_path), str(hp_dir), *split_args, *base]
+            if not _run_modkit(cmd, "phased pileup"):
+                raise RuntimeError("modkit phased pileup failed; the message from modkit is above")
+            # A haplotype with no reads leaves an empty file, or none
+            hp1_df, hp2_df = (
+                _load_bed(path) if path.exists() and path.stat().st_size else empty_df.copy()
+                for path in (hp_dir / name for name in hp_names)
             )
-            if ok:
-                p1 = _find_partition_file(tmpdir, "1")
-                p2 = _find_partition_file(tmpdir, "2")
-                if p1:
-                    hp1_df = _load_bed(p1)
-                    log.info("modkit HP1: %d sites", len(hp1_df))
-                if p2:
-                    hp2_df = _load_bed(p2)
-                    log.info("modkit HP2: %d sites", len(hp2_df))
-                if not p1 and not p2:
-                    log.warning(
-                        "modkit partition output not found in %s — "
-                        "BAM may not be haplotagged despite HP reads detected", tmpdir
-                    )
+            log.info("modkit HP1: %d sites, HP2: %d sites", len(hp1_df), len(hp2_df))
         else:
             log.info("No HP tags detected — skipping phased pileup")
 
@@ -237,7 +213,7 @@ def _extract_via_modkit(
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# pysam fallback with strand-normalisation fix
+# Internal parser
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _extract_via_pysam(
@@ -246,15 +222,7 @@ def _extract_via_pysam(
     min_coverage: int,
     call_threshold: float,
 ) -> dict[str, dict[str, RegionMethylation]]:
-    """Strand-aware MM/ML parser — corrects reverse-strand CpG position by −1.
-
-    For a CpG at + strand position p:
-      forward-strand read → MM/ML reports ref pos p       (correct)
-      reverse-strand read → MM/ML reports ref pos p+1    (off by one)
-
-    Fix: subtract 1 from all ref positions on reverse-strand reads.
-    This merges both strands to position p, matching modkit --combine-strands.
-    """
+    """Count CpG calls per region and haplotype from the MM/ML tags."""
     regions = get_regions(genome)
     results: dict[str, dict[str, RegionMethylation]] = {
         r.name: _empty_result(r) for r in regions
@@ -268,17 +236,12 @@ def _extract_via_pysam(
     }
 
     bam = pysam.AlignmentFile(str(bam_path), "rb")
-    contigs = {c["SN"] for c in bam.header.to_dict().get("SQ", [])}
 
     for region in regions:
-        chrom = region.chrom
-        if chrom not in contigs:
-            alt = chrom.lstrip("chr") if chrom.startswith("chr") else f"chr{chrom}"
-            if alt in contigs:
-                chrom = alt
-            else:
-                log.warning("Contig %s not in BAM, skipping %s", chrom, region.name)
-                continue
+        chrom = _bam_contig(bam, region.chrom)
+        if chrom is None:
+            log.warning("Contig %s not in BAM, skipping %s", region.chrom, region.name)
+            continue
 
         try:
             reads = bam.fetch(chrom, region.start, region.end)
@@ -288,7 +251,8 @@ def _extract_via_pysam(
 
         n_reads = n_with_mods = 0
         for read in reads:
-            if read.is_unmapped or read.is_secondary or read.is_supplementary:
+            if (read.is_unmapped or read.is_secondary or read.is_supplementary
+                    or read.is_duplicate or read.is_qcfail):
                 continue
             n_reads += 1
 
@@ -297,16 +261,12 @@ def _extract_via_pysam(
                 v = int(read.get_tag("HP"))
                 hp = "hp1" if v == 1 else "hp2" if v == 2 else "unphased"
 
-            mod_calls = _parse_mm_ml_tags(read, call_threshold)
+            mod_calls = cpg_calls(read, call_threshold)
             if not mod_calls:
                 continue
             n_with_mods += 1
 
-            is_rev = read.is_reverse
-            for raw_pos, is_methyl in mod_calls.items():
-                # Strand normalisation: reverse-strand C → shift to CpG + strand pos
-                ref_pos = raw_pos - 1 if is_rev else raw_pos
-
+            for ref_pos, is_methyl in mod_calls.items():
                 if not (region.start <= ref_pos < region.end):
                     continue
 
@@ -350,39 +310,23 @@ def extract_from_bam(
     genome: str,
     min_coverage: int,
     call_threshold: float,
+    fasta_path: Path | str | None = None,
 ) -> dict[str, dict[str, RegionMethylation]]:
     """Extract per-region methylation from a (phased) modbam file.
 
-    Automatically uses modkit if available, else falls back to the internal
-    strand-aware pysam parser.
+    Uses modkit when fasta_path is given and modkit is on PATH, else the internal parser.
+    A modkit failure is raised, not hidden by switching to the parser.
 
-    Returns
-    -------
-    {region_name: {"unphased": RegionMethylation, "hp1": ..., "hp2": ...}}
+    Returns {region_name: {"unphased": RegionMethylation, "hp1": ..., "hp2": ...}}
     """
     bam_path = Path(bam_path)
+    if fasta_path is not None and modkit_available():
+        log.info("Extracting with modkit %s", ".".join(map(str, modkit_version())))
+        return _extract_via_modkit(
+            bam_path, genome, min_coverage, call_threshold, Path(fasta_path))
 
-    mk_ver = modkit_version()
-    if mk_ver and mk_ver >= MODKIT_MIN_VERSION:
-        log.info(
-            "Using modkit %s for methylation extraction (--combine-strands --cpg)",
-            ".".join(map(str, mk_ver)),
-        )
-        try:
-            return _extract_via_modkit(bam_path, genome, min_coverage, call_threshold)
-        except Exception as exc:
-            log.warning("modkit extraction failed: %s — falling back to internal parser", exc)
-    else:
-        if mk_ver:
-            log.warning(
-                "modkit %s < 0.2.0, falling back to internal parser. "
-                "Upgrade modkit for best accuracy.",
-                ".".join(map(str, mk_ver)),
-            )
-        else:
-            log.info(
-                "modkit not found. Using internal MM/ML parser with strand-normalisation fix. "
-                "Install modkit for best accuracy: https://github.com/nanoporetech/modkit"
-            )
-
+    if fasta_path is not None:
+        log.warning("modkit %s or later was not found on PATH",
+                    ".".join(map(str, MODKIT_MIN_VERSION)))
+    log.info("Extracting with the internal MM/ML parser")
     return _extract_via_pysam(bam_path, genome, min_coverage, call_threshold)

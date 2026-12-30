@@ -1,7 +1,8 @@
 """Basic tests for region definitions."""
 
 import pytest
-from methreport.regions import get_regions, get_region, REGIONS
+
+from methreport.regions import get_region, get_regions
 
 
 def test_both_genomes_have_15_regions():

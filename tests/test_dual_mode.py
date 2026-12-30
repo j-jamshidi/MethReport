@@ -11,12 +11,12 @@ import numpy as np
 import pytest
 
 from methreport.analysis import (
+    _MIN_PHASED_CPG,
     CONFIDENCE_ASYMMETRY,
     CONFIDENCE_CONCORDANT,
     CONFIDENCE_CONTROLS,
     CONFIDENCE_DISCORDANT,
     CONFIDENCE_NONE,
-    _MIN_PHASED_CPG,
     _asymmetry_flag,
     combine_flags,
 )

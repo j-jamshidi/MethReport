@@ -27,6 +27,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from methreport.regions import get_regions
+
 log = logging.getLogger(__name__)
 
 # Methylation range considered "imprinted" in controls (40-60% = heterozygous)
@@ -131,6 +133,18 @@ def merge_controls(
                     "allelic asymmetry where phased, otherwise on fixed thresholds", genome)
         return empty_controls()
     return load_user_controls(user_controls_path)
+
+
+def n_regions_covered(controls: pd.DataFrame, genome: str) -> int:
+    """How many of the genome's regions have at least one control position inside them.
+
+    Zero for a non-empty table means the cohort was built for another genome.
+    """
+    return sum(
+        ((controls["region_name"] == r.name)
+         & controls["position"].between(r.start, r.end - 1)).any()
+        for r in get_regions(genome)
+    )
 
 
 def compute_reference_ranges(

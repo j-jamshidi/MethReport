@@ -1,8 +1,8 @@
 """Tests for control data utilities."""
 
-import pandas as pd
 import numpy as np
-import pytest
+import pandas as pd
+
 from methreport.controls import compute_reference_ranges, flag_result
 
 

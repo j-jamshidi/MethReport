@@ -8,7 +8,6 @@ from pathlib import Path
 import pandas as pd
 
 from methreport.analysis import SampleAnalysis
-from methreport.reader import RegionMethylation
 
 log = logging.getLogger(__name__)
 
@@ -30,7 +29,6 @@ def write_cpg_tsv(analysis: SampleAnalysis, out_dir: Path) -> Path:
     frames = []
     for result in analysis.results:
         for hp_key in ("unphased", "hp1", "hp2"):
-            rm: RegionMethylation = getattr(result, hp_key) if hp_key == "unphased" else getattr(result, hp_key)
             if hp_key == "unphased":
                 rm = result.unphased
             elif hp_key == "hp1":

@@ -1,8 +1,8 @@
 """Orchestrates per-sample methylation analysis across all DMRs.
 
 Supports two input modes:
-  - BEDMethyl (recommended): modkit pileup output — strand-aware, calibrated
-  - modbam: direct BAM reading via MM/ML tag parser (fallback)
+  - BEDMethyl (recommended): modkit pileup output
+  - modbam: read directly, through modkit or the internal MM/ML parser
 """
 
 from __future__ import annotations
@@ -14,7 +14,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from methreport.controls import compute_reference_ranges, flag_result, merge_controls, z_score_flag
+from methreport.controls import (
+    compute_reference_ranges,
+    flag_result,
+    merge_controls,
+    n_regions_covered,
+    z_score_flag,
+)
 from methreport.reader import (
     DEFAULT_CALL_THRESHOLD,
     DEFAULT_MIN_COVERAGE,
@@ -118,6 +124,16 @@ class SampleAnalysis:
     @property
     def flagged_regions(self) -> list[RegionResult]:
         return [r for r in self.results if r.flag in ("LOW", "HIGH") and not r.region.unreliable]
+
+    @property
+    def assessed_regions(self) -> list[RegionResult]:
+        """Regions that were judged: those with data and not marked unreliable."""
+        return [r for r in self.results if r.flag in ("NORMAL", "LOW", "HIGH")]
+
+    @property
+    def unmeasured_regions(self) -> list[RegionResult]:
+        """Regions with no result, for want of coverage or data."""
+        return [r for r in self.results if r.flag == "NA"]
 
     @property
     def unreliable_regions(self) -> list[RegionResult]:
@@ -266,6 +282,7 @@ def run_analysis(
     # modbam input
     bam_path: Path | str | None = None,
     call_threshold: float = DEFAULT_CALL_THRESHOLD,
+    fasta_path: Path | str | None = None,
     # BEDMethyl input
     bed_unphased: Path | str | None = None,
     bed_hp1: Path | str | None = None,
@@ -278,8 +295,8 @@ def run_analysis(
     """Run full methylation analysis for a sample.
 
     Accepts either a modbam file (bam_path) or pre-processed modkit BEDMethyl
-    files (bed_unphased + optionally bed_hp1/bed_hp2). BEDMethyl is strongly
-    recommended as it avoids strand-merging artefacts from raw MM/ML parsing.
+    files (bed_unphased + optionally bed_hp1/bed_hp2). BEDMethyl is recommended
+    because the pileup settings are then explicit and the file can be kept.
 
     Parameters
     ----------
@@ -291,6 +308,8 @@ def run_analysis(
         Path to an indexed modbam file. Mutually exclusive with bed_unphased.
     call_threshold:
         MM/ML probability threshold for methylation calls (modbam mode only).
+    fasta_path:
+        Indexed reference FASTA. Lets modkit do the extraction (modbam mode only).
     bed_unphased:
         Path to modkit BEDMethyl file for all reads. Enables BED input mode.
     bed_hp1 / bed_hp2:
@@ -322,6 +341,9 @@ def run_analysis(
 
     controls = merge_controls(genome, user_controls_path, replace=replace_controls)
     regions = get_regions(genome)
+    if not controls.empty and n_regions_covered(controls, genome) == 0:
+        log.warning("No control position falls inside a %s region; the controls appear to "
+                    "be for another genome and have no effect", genome)
 
     analysis = SampleAnalysis(
         sample_id=sample_id,
@@ -343,12 +365,13 @@ def run_analysis(
         )
     else:
         from methreport.modbam_pileup import extract_from_bam
-        log.info("Extracting methylation from BAM (strand-normalised, HP-aware)...")
+        log.info("Extracting methylation from BAM...")
         bam_all_regions = extract_from_bam(
             bam_path=bam_path,
             genome=genome,
             min_coverage=min_coverage,
             call_threshold=call_threshold,
+            fasta_path=fasta_path,
         )
 
     for region in regions:

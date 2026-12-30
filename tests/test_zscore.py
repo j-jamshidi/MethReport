@@ -2,9 +2,8 @@
 
 import numpy as np
 import pandas as pd
-import pytest
 
-from methreport.controls import z_score_flag, MIN_INFORMATIVE_CPG
+from methreport.controls import MIN_INFORMATIVE_CPG, z_score_flag
 
 
 def _make_sample(positions, methylation_pcts):
