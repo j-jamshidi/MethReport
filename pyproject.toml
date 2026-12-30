@@ -1,16 +1,17 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "methreport"
-version = "0.4.0"
+dynamic = ["version"]
 description = "Methylation analysis of imprinting-disorder DMRs from ONT modkit BEDMethyl or modbam files"
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
-authors = [{ name = "MethReport Contributors" }]
-keywords = ["nanopore", "methylation", "imprinting", "clinical", "genomics"]
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Javad Jamshidi" }]
+keywords = ["nanopore", "methylation", "imprinting", "modkit", "genomics"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Science/Research",
@@ -18,14 +19,13 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 dependencies = [
     "pysam>=0.22",
     "pandas>=2.0",
     "numpy>=1.26",
-    "scipy>=1.12",
     "plotly>=5.20",
-    "jinja2>=3.1",
     "typer>=0.12",
     "click>=8.1,<8.2",
     "rich>=13.0",
@@ -33,10 +33,17 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0", "pytest-cov", "ruff", "mypy"]
+dev = ["pytest>=8.0", "ruff"]
 
 [project.scripts]
 methreport = "methreport.cli:app"
+
+[project.urls]
+Repository = "https://github.com/j-jamshidi/MethReport"
+Releases = "https://github.com/j-jamshidi/MethReport/releases"
+
+[tool.hatch.version]
+path = "methreport/__init__.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["methreport"]
@@ -47,3 +54,8 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
+ignore = ["E501"]   # long lines are HTML, CSS and clinical text
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["tests"]

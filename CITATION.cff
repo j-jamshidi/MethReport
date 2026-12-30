@@ -1,0 +1,11 @@
+cff-version: 1.2.0
+message: If you use this software, please cite it as below.
+title: MethReport
+abstract: Methylation analysis of imprinting-disorder DMRs from Oxford Nanopore data.
+type: software
+authors:
+  - family-names: Jamshidi
+    given-names: Javad
+version: 0.5.0
+license: MIT
+repository-code: https://github.com/j-jamshidi/MethReport

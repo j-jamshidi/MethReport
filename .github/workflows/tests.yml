@@ -1,0 +1,36 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {python: "3.10", modkit: v0.5.0}
+          - {python: "3.11", modkit: v0.5.0}
+          - {python: "3.13", modkit: v0.6.4}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install modkit
+        env:
+          VERSION: ${{ matrix.modkit }}
+        run: |
+          mkdir "$RUNNER_TEMP/modkit"
+          curl -sSfL "https://github.com/nanoporetech/modkit/releases/download/${VERSION}/modkit_${VERSION}_u16_x86_64.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/modkit" --strip-components 1
+          echo "$RUNNER_TEMP/modkit" >> "$GITHUB_PATH"
+      - run: pip install -e ".[dev]"
+      - run: modkit --version
+      - run: ruff check .
+      - run: pytest
