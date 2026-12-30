@@ -7,5 +7,6 @@ authors:
   - family-names: Jamshidi
     given-names: Javad
 version: 0.5.0
+date-released: "2026-12-31"
 license: MIT
 repository-code: https://github.com/j-jamshidi/MethReport
