@@ -11,12 +11,12 @@ prose and the labels with that table.
 
 Confidence terms used in the table:
 
-* confirmed: a source I opened states the allele assignment and the direction
+* confirmed: a source that was read states the allele assignment and the direction
   (or the mechanism and its methylation result).
 * probable: the allele assignment is confirmed and the direction follows from it
   by the mechanism, or the absence of a finding rests on its absence from the
   consensus statements consulted. No source states the exact result.
-* unresolved: I could not establish it. The text does not make a claim.
+* unresolved: could not be established. The text does not make a claim.
 
 ## 1. Summary of the defect
 
@@ -68,8 +68,7 @@ Evidence. GRB10: the second CpG island is a DMR with maternal methylation in
 human and mouse (Arnaud 2003, PMID:12700169). MEST: the CpG island is
 unmethylated on the active paternal allele and methylated on the inactive
 maternal allele (Riesewijk 1997, PMID:9192843); in a 183-subject SRS series,
-hypermethylated MEST identified maternal UPD7 (Lin 2024, PMID:38164354). The
-user's suspicion was correct. The one gap is GRB10 in upd(7)mat: no report with
+hypermethylated MEST identified maternal UPD7 (Lin 2024, PMID:38164354). The one gap is GRB10 in upd(7)mat: no report with
 measured GRB10 values was found, so that row is "probable" (section 3.1).
 
 ### 2.3 Kagami-Ogata / Temple (`disorders.py`)
@@ -126,8 +125,8 @@ Added a comment on the dataclass field stating the meaning of the label.
 
 3.1 GRB10 in upd(7)mat. Maternal methylation of the GRB10 DMR is confirmed;
 that upd(7)mat gives hypermethylation is the expected consequence (two
-methylated maternal copies) and matches the confirmed MEST result, but I found
-no primary report with measured GRB10 values. Marked probable; the SRS HIGH text
+methylated maternal copies) and matches the confirmed MEST result, but no
+primary report with measured GRB10 values was found. Marked probable; the SRS HIGH text
 says "consistent with" rather than "diagnostic".
 
 3.2 MEG8:Int2-DMR hypomethylation in Kagami-Ogata. The direction follows from
@@ -142,35 +141,34 @@ MEG3:TSS-DMR is not specific for Kagami-Ogata syndrome." Needs a decision.
 GNAS-NESP:TSS-DMR; (ii) hypermethylation at A/B, XL or AS1. For (ii), upd(20)mat
 would be expected to give it by inheritance logic, but no published GNAS
 methylation result for upd(20)mat was found (Eggermann 2015 says no other
-molecular alteration is reported), so I removed the old upd(20)mat claim rather
-than reversing it. Marked unresolved. The text says "no established
+molecular alteration is reported), so the old upd(20)mat claim was removed rather
+than reversed. Marked unresolved. The text says "no established
 interpretation here".
 
 3.4 Copy-number effects on direction. Several copy-number states move the
 methylation fraction without being the named disorder: paternal 6q24
 duplication (about one third methylated; this is TNDM, and the TNDM LOW text
-does not mention it), paternal 11p15 duplication (the consensus statement says methylation is abnormal; ICR1 up and ICR2 down is my inference from copy number), and, by
+does not mention it), paternal 11p15 duplication (the consensus statement says methylation is abnormal; ICR1 up and ICR2 down is inferred from copy number), and, by
 inference, maternal 15q11-q13 duplication (increased SNURF methylation without
 PWS) and maternal 11p15 duplication. The report cannot tell these from
-epimutation or UPD by methylation alone. I did not add caveats because I did not
-open a source for the maternal duplications. A general sentence recommending
+epimutation or UPD by methylation alone. No caveats were added because no source
+was read for the maternal duplications. A general sentence recommending
 dosage analysis could be added at clinical sign-off.
 
 3.5 MLID description. The sentence "Pathogenic variants in imprinting
 maintenance factors (ZFP57, NLRP5, KCNQ1OT1, DPPA3) can cause MLID" is not
 direction-related and was left unchanged. KCNQ1OT1 is a cis-acting locus, not a
-trans-acting factor, and I found no source for DPPA3. The 2022 compilation of
+trans-acting factor, and no source was found for DPPA3. The 2022 compilation of
 trans-acting MLID genes (PMID:35296332) lists ZFP57, NLRP2, NLRP5, NLRP7, PADI6,
 KHDC3L, OOEP, ZAR1, ARID4A, UHRF1 and ZNF445. The OMIM number given for MLID
 (617107) could not be checked (OMIM was not reachable).
 
-3.6 Angelman deletions with normal methylation. The user asked whether some AS
-deletions leave methylation unaffected. In the sources opened, the ordinary
+3.6 Angelman deletions with normal methylation. In the sources read, the ordinary
 (class I / II) deletions and imprinting-centre deletions give the AS (hypo)
 pattern, which is why the old "15q11-q13 deletion AS cases may show normal ..."
-sentence was removed. No source opened documents a maternal deletion that spares
+sentence was removed. No source read documents a maternal deletion that spares
 the SNRPN region and leaves methylation normal; such cases (for example an
-UBE3A-only deletion) are not excluded by anything I read. The new text only claims
+UBE3A-only deletion) are not excluded by them. The new text only claims
 what is confirmed: UBE3A variants and cases without an identified cause have
 normal methylation.
 
@@ -209,7 +207,6 @@ table was matched to its title by a database lookup before it was entered.
 
 ## 6. Other observations
 
-* The package's own suite had 46 tests, not 34; all passed before the change.
 * `DISORDER_GROUPS["SRS"]` lists H19/IGF2:IG-DMR, but that region belongs to
   the "BWS/SRS" disorder key, so the SRS card never shows H19 results. The SRS
   text therefore now refers the reader to the H19 result instead of interpreting it.
